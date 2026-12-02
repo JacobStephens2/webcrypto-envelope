@@ -13,6 +13,11 @@ import {
 
 const invalidKeyError = new Error('Invalid key (expected a 256-bit AES-GCM key)');
 
+function expectPaddedEnvelopeKey(key: string): void {
+  expect(atob(key)).toHaveLength(32);
+  expect(key).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+}
+
 async function nativeEnvelope(plaintext: string, key: CryptoKey, iv = crypto.getRandomValues(new Uint8Array(12))): Promise<string> {
   const combined = new Uint8Array(await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv }, key, new TextEncoder().encode(plaintext),
@@ -27,8 +32,7 @@ describe('Envelope key transfer', () => {
     const second = randomKey();
     expect(first).not.toBe(second);
     for (const raw of [first, second]) {
-      expect(atob(raw)).toHaveLength(32);
-      expect(raw).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+      expectPaddedEnvelopeKey(raw);
     }
   });
 
@@ -48,8 +52,7 @@ describe('Envelope key transfer', () => {
   it.each(['padded', 'unpadded', 'ASCII whitespace'])('transfers an external AES-256-GCM key with %s base64', async (form) => {
     const external = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
     const raw = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.exportKey('raw', external))));
-    expect(atob(raw)).toHaveLength(32);
-    expect(raw).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+    expectPaddedEnvelopeKey(raw);
     expect(await exportRawKey(external)).toBe(raw);
     const formatted = form === 'unpadded' ? raw.replace(/=+$/, '')
       : form === 'ASCII whitespace' ? ` \t${raw.slice(0, 2)}\n\r\f${raw.slice(2)} \t` : raw;
@@ -208,8 +211,7 @@ describe('seal / open (zero-knowledge share)', () => {
     const second = await seal(plaintext);
     expect(first.key).not.toBe(second.key);
     for (const { key, envelope } of [first, second]) {
-      expect(atob(key)).toHaveLength(32);
-      expect(key).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+      expectPaddedEnvelopeKey(key);
       expect(await open(envelope, key)).toBe(plaintext);
       expect(await decrypt(envelope, await importKey(key))).toBe(plaintext);
     }
