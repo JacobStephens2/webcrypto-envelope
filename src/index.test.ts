@@ -176,10 +176,13 @@ describe('password-derived envelope', () => {
     expect(await encrypt('x', key)).not.toBe(await encrypt('x', key));
   });
 
-  it('honors a custom iteration count', async () => {
-    const salt = randomSalt();
-    const key = await deriveKey('pw', salt, { iterations: 50_000 });
-    expect(await decrypt(await encrypt('ok', key), key)).toBe('ok');
+  it('derives the expected key with a custom iteration count', async () => {
+    const key = await deriveKey('pässword 🔐', 'AAECAwQFBgcICQoLDA0ODw==', {
+      iterations: 50_000,
+      extractable: true,
+    });
+    // Reference PBKDF2-HMAC-SHA-256 output from Python's hashlib.
+    expect(await exportRawKey(key)).toBe('Kh5ii9sq4AqWm+mgLWHDnKSByyKy4+lmTWmlRZEWRvc=');
   });
 
   it('exports and re-imports an extractable derived key (persist-across-reload)', async () => {
@@ -199,9 +202,17 @@ describe('password-derived envelope', () => {
 });
 
 describe('seal / open (zero-knowledge share)', () => {
-  it('round-trips with the returned key', async () => {
-    const { key, envelope } = await seal('observations json');
-    expect(await open(envelope, key)).toBe('observations json');
+  it('seals with fresh padded keys that open through both representations', async () => {
+    const plaintext = 'observations json';
+    const first = await seal(plaintext);
+    const second = await seal(plaintext);
+    expect(first.key).not.toBe(second.key);
+    for (const { key, envelope } of [first, second]) {
+      expect(atob(key)).toHaveLength(32);
+      expect(key).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+      expect(await open(envelope, key)).toBe(plaintext);
+      expect(await decrypt(envelope, await importKey(key))).toBe(plaintext);
+    }
   });
 
   it('cannot be opened with a different key', async () => {
