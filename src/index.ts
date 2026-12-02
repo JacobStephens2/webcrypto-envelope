@@ -19,7 +19,7 @@
  * Extracted from production use in CreightonTracker.
  */
 
-const DEFAULT_ITERATIONS = 600_000;
+const aesGcmName = 'AES-GCM';
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
@@ -46,31 +46,76 @@ function fromB64(b64: string): Uint8Array {
   return out;
 }
 
-// Private Envelope key policy: one size owns both raw material and AES parameters.
+// Private Envelope key implementation owns creation, transfer, and validation.
 const envelopeKey = (() => {
   const bitLength = 256;
   const byteLength = bitLength / 8;
-  const algorithm = { name: 'AES-GCM', length: bitLength };
+  const derivedKeyAlgorithm = { name: aesGcmName, length: bitLength };
+  const keyUsages: KeyUsage[] = ['encrypt', 'decrypt'];
+  const defaultIterations = 600_000;
   const invalidKeyMessage = 'Invalid key (expected a 256-bit AES-GCM key)';
 
-  function requireRaw(raw: Uint8Array): Uint8Array {
+  function requireRaw(raw: Uint8Array): void {
     if (raw.length !== byteLength) throw new Error(invalidKeyMessage);
-    return raw;
   }
 
   function requireCryptoKey(key: CryptoKey): void {
-    if (key.type !== 'secret' || key.algorithm.name !== algorithm.name
+    if (key.type !== 'secret' || key.algorithm.name !== aesGcmName
       || !('length' in key.algorithm) || key.algorithm.length !== bitLength) {
       throw new Error(invalidKeyMessage);
     }
   }
 
-  function importRaw(raw: Uint8Array): Promise<CryptoKey> {
-    const checked = requireRaw(raw);
-    return subtle().importKey('raw', checked as BufferSource, algorithm.name, false, ['encrypt', 'decrypt']);
+  function generateRaw(): Uint8Array {
+    return randomBytes(byteLength);
   }
 
-  return { algorithm, byteLength, requireRaw, requireCryptoKey, importRaw };
+  function importRaw(raw: Uint8Array): Promise<CryptoKey> {
+    requireRaw(raw);
+    return subtle().importKey('raw', raw as BufferSource, aesGcmName, false, keyUsages);
+  }
+
+  function randomBase64(): string {
+    return toB64(generateRaw());
+  }
+
+  async function derive(password: string, saltB64: string, opts: DeriveOptions): Promise<CryptoKey> {
+    const material = await subtle().importKey(
+      'raw', textEncoder.encode(password) as BufferSource, 'PBKDF2', false, ['deriveKey'],
+    );
+    return subtle().deriveKey(
+      {
+        name: 'PBKDF2',
+        salt: fromB64(saltB64) as BufferSource,
+        iterations: opts.iterations ?? defaultIterations,
+        hash: 'SHA-256',
+      },
+      material,
+      derivedKeyAlgorithm,
+      opts.extractable === true,
+      keyUsages,
+    );
+  }
+
+  function importBase64(rawB64: string): Promise<CryptoKey> {
+    return importRaw(fromB64(rawB64));
+  }
+
+  async function exportBase64(key: CryptoKey): Promise<string> {
+    requireCryptoKey(key);
+    const raw = new Uint8Array(await subtle().exportKey('raw', key));
+    requireRaw(raw);
+    return toB64(raw);
+  }
+
+  async function createForSeal(): Promise<{ keyB64: string; cryptoKey: CryptoKey }> {
+    const raw = generateRaw();
+    const keyB64 = toB64(raw);
+    const cryptoKey = await importRaw(raw);
+    return { keyB64, cryptoKey };
+  }
+
+  return { randomBase64, derive, importBase64, exportBase64, createForSeal, requireCryptoKey };
 })();
 
 // Private Envelope implementation: parts are its language; Web Crypto's
@@ -93,7 +138,7 @@ const envelopeImpl = (() => {
 
   async function encrypt(plaintext: string, key: CryptoKey): Promise<string> {
     const iv = randomBytes(ivBytes);
-    const combined = new Uint8Array(await subtle().encrypt({ name: envelopeKey.algorithm.name, iv: iv as BufferSource }, key, textEncoder.encode(plaintext) as BufferSource));
+    const combined = new Uint8Array(await subtle().encrypt({ name: aesGcmName, iv: iv as BufferSource }, key, textEncoder.encode(plaintext) as BufferSource));
     const ciphertext = combined.slice(0, -tagBytes);
     const tag = combined.slice(-tagBytes);
     return `${toB64(iv)}:${toB64(tag)}:${toB64(ciphertext)}`;
@@ -103,7 +148,7 @@ const envelopeImpl = (() => {
     const combined = new Uint8Array(parts.ciphertext.length + parts.tag.length);
     combined.set(parts.ciphertext);
     combined.set(parts.tag, parts.ciphertext.length);
-    const plain = await subtle().decrypt({ name: envelopeKey.algorithm.name, iv: parts.iv as BufferSource }, key, combined as BufferSource);
+    const plain = await subtle().decrypt({ name: aesGcmName, iv: parts.iv as BufferSource }, key, combined as BufferSource);
     return textDecoder.decode(plain);
   }
 
@@ -121,7 +166,7 @@ export function randomSalt(bytes = 16): string {
 
 /** Random base64 256-bit key — e.g. for a sealed, shareable payload. */
 export function randomKey(): string {
-  return toB64(randomBytes(envelopeKey.byteLength));
+  return envelopeKey.randomBase64();
 }
 
 export interface DeriveOptions {
@@ -141,24 +186,12 @@ export async function deriveKey(
   saltB64: string,
   opts: DeriveOptions = {},
 ): Promise<CryptoKey> {
-  const material = await subtle().importKey('raw', textEncoder.encode(password) as BufferSource, 'PBKDF2', false, ['deriveKey']);
-  return subtle().deriveKey(
-    {
-      name: 'PBKDF2',
-      salt: fromB64(saltB64) as BufferSource,
-      iterations: opts.iterations ?? DEFAULT_ITERATIONS,
-      hash: 'SHA-256',
-    },
-    material,
-    envelopeKey.algorithm,
-    opts.extractable === true,
-    ['encrypt', 'decrypt'],
-  );
+  return envelopeKey.derive(password, saltB64, opts);
 }
 
 /** Import base64 encoding of exactly 32 raw bytes as an AES-256-GCM CryptoKey. */
 export async function importKey(rawB64: string): Promise<CryptoKey> {
-  return envelopeKey.importRaw(fromB64(rawB64));
+  return envelopeKey.importBase64(rawB64);
 }
 
 /**
@@ -167,9 +200,7 @@ export async function importKey(rawB64: string): Promise<CryptoKey> {
  * Crypto throws.
  */
 export async function exportRawKey(key: CryptoKey): Promise<string> {
-  envelopeKey.requireCryptoKey(key);
-  const raw = await subtle().exportKey('raw', key);
-  return toB64(envelopeKey.requireRaw(new Uint8Array(raw)));
+  return envelopeKey.exportBase64(key);
 }
 
 /** Encrypt a UTF-8 string. Returns a compact `iv:tag:ciphertext` base64 envelope. */
@@ -195,15 +226,14 @@ export async function decrypt(envelope: string, key: CryptoKey): Promise<string>
  * respect to the content.
  */
 export async function seal(plaintext: string): Promise<{ key: string; envelope: string }> {
-  const raw = randomBytes(envelopeKey.byteLength);
-  const key = toB64(raw);
-  const envelope = await envelopeImpl.encrypt(plaintext, await envelopeKey.importRaw(raw));
+  const { keyB64: key, cryptoKey } = await envelopeKey.createForSeal();
+  const envelope = await envelopeImpl.encrypt(plaintext, cryptoKey);
   return { key, envelope };
 }
 
 /** Open a sealed payload with its base64 key. */
 export async function open(envelope: string, keyB64: string): Promise<string> {
-  const key = await envelopeKey.importRaw(fromB64(keyB64));
+  const key = await envelopeKey.importBase64(keyB64);
   const parts = envelopeImpl.decode(envelope);
   return envelopeImpl.decrypt(parts, key);
 }

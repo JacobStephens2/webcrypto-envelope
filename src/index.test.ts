@@ -13,6 +13,11 @@ import {
 
 const invalidKeyError = new Error('Invalid key (expected a 256-bit AES-GCM key)');
 
+function expectPaddedEnvelopeKey(key: string): void {
+  expect(atob(key)).toHaveLength(32);
+  expect(key).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+}
+
 async function nativeEnvelope(plaintext: string, key: CryptoKey, iv = crypto.getRandomValues(new Uint8Array(12))): Promise<string> {
   const combined = new Uint8Array(await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv }, key, new TextEncoder().encode(plaintext),
@@ -27,8 +32,7 @@ describe('Envelope key transfer', () => {
     const second = randomKey();
     expect(first).not.toBe(second);
     for (const raw of [first, second]) {
-      expect(atob(raw)).toHaveLength(32);
-      expect(raw).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+      expectPaddedEnvelopeKey(raw);
     }
   });
 
@@ -48,8 +52,7 @@ describe('Envelope key transfer', () => {
   it.each(['padded', 'unpadded', 'ASCII whitespace'])('transfers an external AES-256-GCM key with %s base64', async (form) => {
     const external = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
     const raw = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.exportKey('raw', external))));
-    expect(atob(raw)).toHaveLength(32);
-    expect(raw).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+    expectPaddedEnvelopeKey(raw);
     expect(await exportRawKey(external)).toBe(raw);
     const formatted = form === 'unpadded' ? raw.replace(/=+$/, '')
       : form === 'ASCII whitespace' ? ` \t${raw.slice(0, 2)}\n\r\f${raw.slice(2)} \t` : raw;
@@ -176,10 +179,13 @@ describe('password-derived envelope', () => {
     expect(await encrypt('x', key)).not.toBe(await encrypt('x', key));
   });
 
-  it('honors a custom iteration count', async () => {
-    const salt = randomSalt();
-    const key = await deriveKey('pw', salt, { iterations: 50_000 });
-    expect(await decrypt(await encrypt('ok', key), key)).toBe('ok');
+  it('derives the expected key with a custom iteration count', async () => {
+    const key = await deriveKey('pässword 🔐', 'AAECAwQFBgcICQoLDA0ODw==', {
+      iterations: 50_000,
+      extractable: true,
+    });
+    // Reference PBKDF2-HMAC-SHA-256 output from Python's hashlib.
+    expect(await exportRawKey(key)).toBe('Kh5ii9sq4AqWm+mgLWHDnKSByyKy4+lmTWmlRZEWRvc=');
   });
 
   it('exports and re-imports an extractable derived key (persist-across-reload)', async () => {
@@ -199,9 +205,16 @@ describe('password-derived envelope', () => {
 });
 
 describe('seal / open (zero-knowledge share)', () => {
-  it('round-trips with the returned key', async () => {
-    const { key, envelope } = await seal('observations json');
-    expect(await open(envelope, key)).toBe('observations json');
+  it('seals with fresh padded keys that open through both representations', async () => {
+    const plaintext = 'observations json';
+    const first = await seal(plaintext);
+    const second = await seal(plaintext);
+    expect(first.key).not.toBe(second.key);
+    for (const { key, envelope } of [first, second]) {
+      expectPaddedEnvelopeKey(key);
+      expect(await open(envelope, key)).toBe(plaintext);
+      expect(await decrypt(envelope, await importKey(key))).toBe(plaintext);
+    }
   });
 
   it('cannot be opened with a different key', async () => {
