@@ -18,6 +18,8 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
+      - name: Test release preflight
+        run: node --test scripts/release-preflight.check.mjs
       - run: npm ci
       - run: npm test
       - run: npm run build
