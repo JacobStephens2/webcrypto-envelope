@@ -60,13 +60,6 @@ Releases are published to npm via GitHub Actions with [OIDC Trusted
 Publishing](https://docs.npmjs.com/trusted-publishers/), so every version
 carries a signed provenance statement.
 
-If you prefer to install straight from GitHub (a `prepare` hook builds it on
-install):
-
-```bash
-npm install github:JacobStephens2/webcrypto-envelope
-```
-
 ## Password vault
 
 ```ts
