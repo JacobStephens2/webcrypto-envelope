@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import {
   deriveKey,
   randomSalt,
@@ -149,14 +149,27 @@ describe('Envelope key validation order', () => {
   });
 });
 
-describe('key-size check precedes Web Crypto availability', () => {
-  it('reports Invalid key, not missing Web Crypto, for a 16-byte key with no crypto', async () => {
+describe('error precedence without Web Crypto', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('reports Invalid key for a 16-byte import', async () => {
     vi.stubGlobal('crypto', undefined);
-    try {
-      await expect(importKey(btoa('\0'.repeat(16)))).rejects.toStrictEqual(invalidKeyError);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    await expect(importKey(btoa('\0'.repeat(16)))).rejects.toStrictEqual(invalidKeyError);
+  });
+
+  it('reports missing Web Crypto before decoding a malformed Envelope through open', async () => {
+    const keyB64 = btoa('\0'.repeat(32));
+    vi.stubGlobal('crypto', undefined);
+    await expect(open('not-an-envelope', keyB64))
+      .rejects.toStrictEqual(new Error('Web Crypto API is not available in this environment'));
+  });
+
+  it('reports Invalid key through encrypt for a nonconforming CryptoKey', async () => {
+    const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 128 }, false, ['encrypt']);
+    vi.stubGlobal('crypto', undefined);
+    await expect(encrypt('payload', key)).rejects.toStrictEqual(invalidKeyError);
   });
 });
 

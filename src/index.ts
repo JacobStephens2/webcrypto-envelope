@@ -118,8 +118,7 @@ const envelopeKey = (() => {
   return { randomBase64, derive, importBase64, exportBase64, createForSeal, requireCryptoKey };
 })();
 
-// Private Envelope implementation: parts are its language; Web Crypto's
-// ciphertext-followed-by-tag shape is split and joined inside it only.
+// Private Envelope implementation owns validation order and wire framing.
 const envelopeImpl = (() => {
   const ivBytes = 12;
   const tagBytes = 16;
@@ -136,7 +135,7 @@ const envelopeImpl = (() => {
     return { iv, tag, ciphertext };
   }
 
-  async function encrypt(plaintext: string, key: CryptoKey): Promise<string> {
+  async function encryptPayload(plaintext: string, key: CryptoKey): Promise<string> {
     const iv = randomBytes(ivBytes);
     const combined = new Uint8Array(await subtle().encrypt({ name: aesGcmName, iv: iv as BufferSource }, key, textEncoder.encode(plaintext) as BufferSource));
     const ciphertext = combined.slice(0, -tagBytes);
@@ -144,7 +143,7 @@ const envelopeImpl = (() => {
     return `${toB64(iv)}:${toB64(tag)}:${toB64(ciphertext)}`;
   }
 
-  async function decrypt(parts: Parts, key: CryptoKey): Promise<string> {
+  async function decryptPayload(parts: Parts, key: CryptoKey): Promise<string> {
     const combined = new Uint8Array(parts.ciphertext.length + parts.tag.length);
     combined.set(parts.ciphertext);
     combined.set(parts.tag, parts.ciphertext.length);
@@ -152,7 +151,30 @@ const envelopeImpl = (() => {
     return textDecoder.decode(plain);
   }
 
-  return { decode, encrypt, decrypt };
+  function encrypt(plaintext: string, key: CryptoKey): Promise<string> {
+    envelopeKey.requireCryptoKey(key);
+    return encryptPayload(plaintext, key);
+  }
+
+  function decrypt(envelope: string, key: CryptoKey): Promise<string> {
+    const parts = decode(envelope);
+    envelopeKey.requireCryptoKey(key);
+    return decryptPayload(parts, key);
+  }
+
+  async function seal(plaintext: string): Promise<{ key: string; envelope: string }> {
+    const { keyB64: key, cryptoKey } = await envelopeKey.createForSeal();
+    const envelope = await encryptPayload(plaintext, cryptoKey);
+    return { key, envelope };
+  }
+
+  async function open(envelope: string, keyB64: string): Promise<string> {
+    const key = await envelopeKey.importBase64(keyB64);
+    const parts = decode(envelope);
+    return decryptPayload(parts, key);
+  }
+
+  return { encrypt, decrypt, seal, open };
 })();
 
 function randomBytes(n: number): Uint8Array {
@@ -205,15 +227,12 @@ export async function exportRawKey(key: CryptoKey): Promise<string> {
 
 /** Encrypt a UTF-8 string. Returns a compact `iv:tag:ciphertext` base64 envelope. */
 export async function encrypt(plaintext: string, key: CryptoKey): Promise<string> {
-  envelopeKey.requireCryptoKey(key);
   return envelopeImpl.encrypt(plaintext, key);
 }
 
 /** Decrypt an `iv:tag:ciphertext` envelope. Throws if the key is wrong or the data was tampered with. */
 export async function decrypt(envelope: string, key: CryptoKey): Promise<string> {
-  const parts = envelopeImpl.decode(envelope);
-  envelopeKey.requireCryptoKey(key);
-  return envelopeImpl.decrypt(parts, key);
+  return envelopeImpl.decrypt(envelope, key);
 }
 
 /**
@@ -226,14 +245,10 @@ export async function decrypt(envelope: string, key: CryptoKey): Promise<string>
  * respect to the content.
  */
 export async function seal(plaintext: string): Promise<{ key: string; envelope: string }> {
-  const { keyB64: key, cryptoKey } = await envelopeKey.createForSeal();
-  const envelope = await envelopeImpl.encrypt(plaintext, cryptoKey);
-  return { key, envelope };
+  return envelopeImpl.seal(plaintext);
 }
 
 /** Open a sealed payload with its base64 key. */
 export async function open(envelope: string, keyB64: string): Promise<string> {
-  const key = await envelopeKey.importBase64(keyB64);
-  const parts = envelopeImpl.decode(envelope);
-  return envelopeImpl.decrypt(parts, key);
+  return envelopeImpl.open(envelope, keyB64);
 }
