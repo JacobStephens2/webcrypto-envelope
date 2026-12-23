@@ -18,7 +18,7 @@ This states what webcrypto-envelope protects, who can reach it, and which risks 
 | The integrating application | Trusted to choose passwords, salts, iteration counts and key storage; see the accepted risks | Every exported function in `src/index.ts` |
 | Other GitHub users | Untrusted | Issues and pull requests from forks, which run `.github/workflows/ci.yml` only; the release workflow never runs on a pull request |
 | Upstream GitHub-owned actions (`actions/*`, `github/*`) and the npm registry | Trusted platform. A compromise of these is out of scope except as defence in depth. | CI and release workflows |
-| Third-party actions and dependencies | Partly trusted. Pinning and lockfile integrity are expected. | `softprops/action-gh-release` in `release.yml`, `ossf/scorecard-action` in `scorecard.yml`, dev dependencies (`typescript`, `vitest`) in `package-lock.json` |
+| Third-party actions and dependencies | Partly trusted. Pinning and lockfile integrity are expected. | `softprops/action-gh-release` in `release.yml`, `ossf/scorecard-action` in `scorecard.yml`, dev dependencies (`typescript`, `vitest`, `yaml`) in `package-lock.json` |
 | The Web Crypto implementation (`globalThis.crypto.subtle`) | Trusted platform | The host browser or Node 18+ runtime |
 
 ## Boundaries this project enforces
