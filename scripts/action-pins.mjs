@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isMap, isScalar, isSeq, LineCounter, parseDocument } from "yaml";
+import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument } from "yaml";
 
 const pinnedReference = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+@[0-9a-f]{40}$/;
 const versionComment = /^(?:[ \t]*,)?[ \t]+# v\d+(?:\.\d+)*(?:[-+][A-Za-z0-9.]+)?$/;
@@ -39,6 +39,15 @@ function readConfiguration(path, problems) {
   };
 }
 
+// Aliases repeat the anchored node, so an alias key sets whatever property
+// the anchored key named. Lookups by a written-out key miss it, so keys at
+// inspected positions must be written out.
+function rejectAliasKeys(map, report, field) {
+  for (const { key } of map.items) {
+    if (isAlias(key)) report(key, `${field} keys must be written out, not aliases`);
+  }
+}
+
 function checkReference({ source, lines, report }, reference, field) {
   if (!isScalar(reference) || typeof reference.value !== "string") {
     report(reference, `${field} must be a single-line string`);
@@ -63,11 +72,13 @@ function checkWorkflow(path, problems) {
   const config = readConfiguration(path, problems);
   if (!config) return 0;
   const { contents, report } = config;
+  if (isMap(contents)) rejectAliasKeys(contents, report, "workflow");
   const jobs = isMap(contents) && contents.get("jobs", true);
   if (!isMap(jobs)) {
     report(jobs || contents, "expected a workflow mapping with a jobs mapping");
     return 0;
   }
+  rejectAliasKeys(jobs, report, "jobs");
 
   let references = 0;
   for (const { key, value: job } of jobs.items) {
@@ -76,6 +87,7 @@ function checkWorkflow(path, problems) {
       report(job ?? key, `${jobField} must be a mapping`);
       continue;
     }
+    rejectAliasKeys(job, report, jobField);
     if (job.has("uses")) {
       checkReference(config, job.get("uses", true), `${jobField}.uses`);
       references += 1;
@@ -93,6 +105,7 @@ function checkWorkflow(path, problems) {
         report(step ?? steps, `${stepField} must be a mapping`);
         continue;
       }
+      rejectAliasKeys(step, report, stepField);
       if (step.has("uses")) {
         checkReference(config, step.get("uses", true), `${stepField}.uses`);
         references += 1;
@@ -110,6 +123,7 @@ function checkDependabot(path, problems) {
     report(contents, "expected a Dependabot configuration mapping");
     return;
   }
+  rejectAliasKeys(contents, report, "Dependabot configuration");
 
   const version = contents.get("version", true);
   if (version?.value !== 2) {
@@ -126,9 +140,11 @@ function checkDependabot(path, problems) {
       report(entry ?? updates, "each Dependabot update entry must be a mapping");
       continue;
     }
+    rejectAliasKeys(entry, report, "Dependabot update entry");
     if (entry.get("package-ecosystem") !== "github-actions" || entry.get("directory") !== "/") continue;
 
     const schedule = entry.get("schedule", true);
+    if (isMap(schedule)) rejectAliasKeys(schedule, report, "Dependabot schedule");
     if (isMap(schedule) && scheduleIntervals.includes(schedule.get("interval"))) updatesActions = true;
   }
   if (!updatesActions) {

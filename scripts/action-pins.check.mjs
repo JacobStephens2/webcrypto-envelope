@@ -124,6 +124,47 @@ jobs:
   assertFailure(result, /tag\.yml:7: invalid YAML: Unresolved tag: !unsupported/);
 });
 
+test("rejects a steps key written as an alias", (t) => {
+  const result = runCheck(t, {
+    workflows: {
+      "steps.yml": `name: Invalid alias key
+on: workflow_dispatch
+jobs:
+  pinned:
+    runs-on: ubuntu-latest
+    &steps_key steps:
+      - uses: example/tools/check@${sha} # v2.1.0
+  hidden:
+    runs-on: ubuntu-latest
+    *steps_key :
+      - uses: example/tools/check@main
+`,
+    },
+  });
+
+  assertFailure(result, /steps\.yml:10: jobs\.hidden keys must be written out, not aliases/);
+});
+
+test("rejects a uses key written as an alias", (t) => {
+  const result = runCheck(t, {
+    workflows: {
+      "steps.yml": `name: Invalid alias key
+on: workflow_dispatch
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - ? &uses_key uses
+        : example/tools/check@${sha} # v2.1.0
+      - ? *uses_key
+        : example/tools/check@main
+`,
+    },
+  });
+
+  assertFailure(result, /steps\.yml:9: .*steps\[1\] keys must be written out, not aliases/);
+});
+
 test("rejects a steps value that is an alias", (t) => {
   const result = runCheck(t, {
     workflows: {
