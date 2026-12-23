@@ -71,6 +71,25 @@ test("checks step actions and reusable workflow jobs in a caller-relative direct
   assert.match(result.stdout, /3 workflows, 2 references/);
 });
 
+test("accepts a same-line version tag after a flow mapping comma", (t) => {
+  const result = runCheck(t, {
+    workflows: {
+      "flow.yml": `name: Flow style
+on: workflow_dispatch
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - { uses: example/tools/check@${sha}, # v2.1.0
+          name: Check }
+`,
+    },
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, "");
+});
+
 test("reports invalid pins and missing same-line tags in filename order", (t) => {
   const result = runCheck(t, {
     workflows: {
@@ -86,6 +105,23 @@ test("rejects malformed workflow YAML with its source location", (t) => {
   const result = runCheck(t, { workflows: { "broken.yml": "jobs: [broken" } });
 
   assertFailure(result, /broken\.yml:1: invalid YAML/);
+});
+
+test("rejects a reference with an unsupported YAML tag", (t) => {
+  const result = runCheck(t, {
+    workflows: {
+      "tag.yml": `name: Invalid tag
+on: workflow_dispatch
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: !unsupported example/tools/check@${sha} # v2.1.0
+`,
+    },
+  });
+
+  assertFailure(result, /tag\.yml:7: invalid YAML: Unresolved tag: !unsupported/);
 });
 
 test("rejects a steps value that is an alias", (t) => {
@@ -157,6 +193,21 @@ updates:
   });
 
   assertFailure(result, /dependabot\.yml:3: one Dependabot update entry must set .*github-actions.*directory: \/.*schedule\.interval/);
+});
+
+test("rejects a malformed Dependabot update entry alongside a qualifying entry", (t) => {
+  const result = runCheck(t, {
+    dependabot: `version: 2
+updates:
+  - false
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+`,
+  });
+
+  assertFailure(result, /dependabot\.yml:3: each Dependabot update entry must be a mapping/);
 });
 
 test("requires Dependabot configuration version 2", (t) => {

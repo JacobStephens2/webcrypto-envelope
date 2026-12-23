@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { isMap, isScalar, isSeq, LineCounter, parseDocument } from "yaml";
 
 const pinnedReference = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+@[0-9a-f]{40}$/;
-const versionComment = /^[ \t]+# v\d+(?:\.\d+)*(?:[-+][A-Za-z0-9.]+)?$/;
+const versionComment = /^(?:[ \t]*,)?[ \t]+# v\d+(?:\.\d+)*(?:[-+][A-Za-z0-9.]+)?$/;
 const scheduleIntervals = ["daily", "weekly", "monthly"];
 
 function readConfiguration(path, problems) {
@@ -21,9 +21,10 @@ function readConfiguration(path, problems) {
   function location(offset) {
     return offset === undefined ? path : `${path}:${lines.linePos(offset).line}`;
   }
-  if (document.errors.length > 0) {
-    for (const error of document.errors) {
-      problems.push(`${location(error.pos[0])}: invalid YAML: ${error.message}`);
+  const yamlProblems = [...document.errors, ...document.warnings];
+  if (yamlProblems.length > 0) {
+    for (const problem of yamlProblems) {
+      problems.push(`${location(problem.pos[0])}: invalid YAML: ${problem.message}`);
     }
     return null;
   }
@@ -119,13 +120,17 @@ function checkDependabot(path, problems) {
     report(updates ?? contents, "Dependabot updates must be a sequence");
     return;
   }
-  const updatesActions = updates.items.some((entry) => {
-    if (!isMap(entry) || entry.get("package-ecosystem") !== "github-actions" || entry.get("directory") !== "/") {
-      return false;
+  let updatesActions = false;
+  for (const entry of updates.items) {
+    if (!isMap(entry)) {
+      report(entry ?? updates, "each Dependabot update entry must be a mapping");
+      continue;
     }
+    if (entry.get("package-ecosystem") !== "github-actions" || entry.get("directory") !== "/") continue;
+
     const schedule = entry.get("schedule", true);
-    return isMap(schedule) && scheduleIntervals.includes(schedule.get("interval"));
-  });
+    if (isMap(schedule) && scheduleIntervals.includes(schedule.get("interval"))) updatesActions = true;
+  }
   if (!updatesActions) {
     report(updates, "one Dependabot update entry must set package-ecosystem: github-actions, directory: /, and schedule.interval: daily, weekly, or monthly");
   }
