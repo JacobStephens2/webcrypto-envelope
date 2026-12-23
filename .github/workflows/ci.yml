@@ -20,8 +20,10 @@ jobs:
           cache: npm
       - name: Test release preflight
         run: node --test scripts/release-preflight.check.mjs
+      - run: npm ci
+      - name: Check workflow action pins
+        run: node scripts/action-pins.mjs
       - name: Test action pins
         run: node --test scripts/action-pins.check.mjs
-      - run: npm ci
       - run: npm test
       - run: npm run build

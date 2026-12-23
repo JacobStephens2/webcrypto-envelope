@@ -19,3 +19,9 @@ permitted usages remain properties of the CryptoKey.
 
 The check that the release tag matches the package version and the installed npm
 supports Trusted Publishing at the configured minimum.
+
+**Workflow action pin check**
+
+The repository command that verifies full commit SHA pins with version-tag
+comments in workflow action references and checks that Dependabot is configured
+to update those pins.
