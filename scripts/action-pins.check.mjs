@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -44,7 +44,7 @@ function runCheck(t, {
 
   const result = spawnSync(process.execPath, [command, ...args], { cwd: directory, encoding: "utf8" });
   assert.ifError(result.error);
-  return { ...result, github };
+  return { ...result, github: realpathSync(github) };
 }
 
 function assertFailure(result, diagnostic) {
