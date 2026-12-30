@@ -29,23 +29,23 @@ function readConfiguration(path, problems) {
     return null;
   }
 
-  return {
-    contents: document.contents,
-    source,
-    lines,
-    report(node, rule) {
-      problems.push(`${location(node?.range?.[0])}: ${rule}`);
-    },
-  };
-}
-
-// Aliases repeat the anchored node, so an alias key sets whatever property
-// the anchored key named. Lookups by a written-out key miss it, so keys at
-// inspected positions must be written out.
-function rejectAliasKeys(map, report, field) {
-  for (const { key } of map.items) {
-    if (isAlias(key)) report(key, `${field} keys must be written out, not aliases`);
+  function report(node, rule) {
+    problems.push(`${location(node?.range?.[0])}: ${rule}`);
   }
+
+  function inspectMapping(node, field, diagnostic, fallback) {
+    if (!isMap(node)) {
+      if (diagnostic) report(node ?? fallback, diagnostic);
+      return null;
+    }
+    // Lookups by a written-out key miss aliases, even when the anchor names that key.
+    for (const { key } of node.items) {
+      if (isAlias(key)) report(key, `${field} keys must be written out, not aliases`);
+    }
+    return node;
+  }
+
+  return { contents: document.contents, source, lines, report, inspectMapping };
 }
 
 function checkReference({ source, lines, report }, reference, field) {
@@ -71,23 +71,18 @@ function checkReference({ source, lines, report }, reference, field) {
 function checkWorkflow(path, problems) {
   const config = readConfiguration(path, problems);
   if (!config) return 0;
-  const { contents, report } = config;
-  if (isMap(contents)) rejectAliasKeys(contents, report, "workflow");
-  const jobs = isMap(contents) && contents.get("jobs", true);
-  if (!isMap(jobs)) {
-    report(jobs || contents, "expected a workflow mapping with a jobs mapping");
-    return 0;
-  }
-  rejectAliasKeys(jobs, report, "jobs");
+  const { contents, inspectMapping, report } = config;
+  const mappingDiagnostic = "expected a workflow mapping with a jobs mapping";
+  const workflow = inspectMapping(contents, "workflow", mappingDiagnostic);
+  if (!workflow) return 0;
+  const jobs = inspectMapping(workflow.get("jobs", true), "jobs", mappingDiagnostic, workflow);
+  if (!jobs) return 0;
 
   let references = 0;
-  for (const { key, value: job } of jobs.items) {
+  for (const { key, value } of jobs.items) {
     const jobField = `jobs.${key}`;
-    if (!isMap(job)) {
-      report(job ?? key, `${jobField} must be a mapping`);
-      continue;
-    }
-    rejectAliasKeys(job, report, jobField);
+    const job = inspectMapping(value, jobField, `${jobField} must be a mapping`, key);
+    if (!job) continue;
     if (job.has("uses")) {
       checkReference(config, job.get("uses", true), `${jobField}.uses`);
       references += 1;
@@ -99,13 +94,10 @@ function checkWorkflow(path, problems) {
       report(steps ?? job, `${jobField}.steps must be a sequence`);
       continue;
     }
-    for (const [index, step] of steps.items.entries()) {
+    for (const [index, item] of steps.items.entries()) {
       const stepField = `${jobField}.steps[${index}]`;
-      if (!isMap(step)) {
-        report(step ?? steps, `${stepField} must be a mapping`);
-        continue;
-      }
-      rejectAliasKeys(step, report, stepField);
+      const step = inspectMapping(item, stepField, `${stepField} must be a mapping`, steps);
+      if (!step) continue;
       if (step.has("uses")) {
         checkReference(config, step.get("uses", true), `${stepField}.uses`);
         references += 1;
@@ -118,34 +110,27 @@ function checkWorkflow(path, problems) {
 function checkDependabot(path, problems) {
   const config = readConfiguration(path, problems);
   if (!config) return;
-  const { contents, report } = config;
-  if (!isMap(contents)) {
-    report(contents, "expected a Dependabot configuration mapping");
-    return;
-  }
-  rejectAliasKeys(contents, report, "Dependabot configuration");
+  const { inspectMapping, report } = config;
+  const root = inspectMapping(config.contents, "Dependabot configuration", "expected a Dependabot configuration mapping");
+  if (!root) return;
 
-  const version = contents.get("version", true);
+  const version = root.get("version", true);
   if (version?.value !== 2) {
-    report(version ?? contents, "Dependabot version must be 2");
+    report(version ?? root, "Dependabot version must be 2");
   }
-  const updates = contents.get("updates", true);
+  const updates = root.get("updates", true);
   if (!isSeq(updates)) {
-    report(updates ?? contents, "Dependabot updates must be a sequence");
+    report(updates ?? root, "Dependabot updates must be a sequence");
     return;
   }
   let updatesActions = false;
-  for (const entry of updates.items) {
-    if (!isMap(entry)) {
-      report(entry ?? updates, "each Dependabot update entry must be a mapping");
-      continue;
-    }
-    rejectAliasKeys(entry, report, "Dependabot update entry");
+  for (const item of updates.items) {
+    const entry = inspectMapping(item, "Dependabot update entry", "each Dependabot update entry must be a mapping", updates);
+    if (!entry) continue;
     if (entry.get("package-ecosystem") !== "github-actions" || entry.get("directory") !== "/") continue;
 
-    const schedule = entry.get("schedule", true);
-    if (isMap(schedule)) rejectAliasKeys(schedule, report, "Dependabot schedule");
-    if (isMap(schedule) && scheduleIntervals.includes(schedule.get("interval"))) updatesActions = true;
+    const schedule = inspectMapping(entry.get("schedule", true), "Dependabot schedule");
+    if (schedule && scheduleIntervals.includes(schedule.get("interval"))) updatesActions = true;
   }
   if (!updatesActions) {
     report(updates, "one Dependabot update entry must set package-ecosystem: github-actions, directory: /, and schedule.interval: daily, weekly, or monthly");
